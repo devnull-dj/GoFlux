@@ -92,7 +92,8 @@ func copyAllFiles(srcPath string, destPath string) (bool, error) {
 
 	switch res{
 		case 2:
-			return true, hashCopyFile(srcFile, srcPath, destPath)
+			err := hashCopyFile(srcFile, srcPath, destPath)
+			return false, err
 		case 4:
 			return true, nil
 	}
@@ -103,51 +104,68 @@ func copyAllFiles(srcPath string, destPath string) (bool, error) {
 
 
 func copyEachFile(srcDir string, destDir string, filesToCopy []string) (int, error) {
-	st := time.Now()
+	var firstErr error
+	var mu sync.Mutex
 	var wg sync.WaitGroup
+	var srcPath string
+
+	st := time.Now()
 	cnt := 0
 
-	copyChannel := make(chan copyResult, 1)
+	copyChannel := make(chan copyResult)
+	semaphores := make(chan struct{}, 5)
 
 	for _, file := range filesToCopy{
 		wg.Add(1)
+		
 		srcPath := filepath.Join(srcDir, file)
 		destPath := filepath.Join(destDir, file)
-
-		go func(){
-
+		
+		go func(srcPath string, destPath string){
+			defer wg.Done()
+			semaphores <- struct{}{}
+			defer func ()  { <-semaphores }()
 			isHashed, err := copyAllFiles(srcPath, destPath)
+			fmt.Println("sending:", filepath.Base(srcPath))
 			copyChannel <- copyResult{isHashed, err}
-		}()
+		}(srcPath, destPath)
 
-		res := <- copyChannel
+	}
+	
+	go func ()  {
+		wg.Wait()
+		fmt.Println("closing channel")
+		close(copyChannel)
+	}()
 
-		if res.Err!=nil{
-			return cnt, fmt.Errorf("Error while copying files %w", res.Err)
+	// collecting result after all goroutines are spwned
+
+	for res := range copyChannel{
+		mu.Lock()
+		 if res.Err != nil && firstErr == nil {
+			firstErr = res.Err
 		}
 		if res.IsHashed{
 			fmt.Printf("%v have Same hashed value so skipping copying\n", filepath.Base(srcPath))
 		} else{
 			fmt.Println("Copying ", filepath.Base(srcPath))
-			cnt++
 			if cnt==1{
 				fmt.Printf("%v file is copied till now \n", cnt)
 			} else{
 				fmt.Printf("%v files are copied till now \n", cnt)
 			}
+			cnt++
 		}
-
+		mu.Unlock()
+	}
+	
+	if firstErr != nil {
+		return cnt, fmt.Errorf("Error while copying files %w", firstErr)
 	}
 
-	go func ()  {
-		wg.Wait()
-		close(copyChannel)
-	}()
-
 	
-	fmt.Println("all files copying done in: ", time.Since(st). Round(100*time.Millisecond))
+	fmt.Println("all files copying done in: ", time.Since(st).Round(100*time.Millisecond))
 	
-
 	return cnt, nil
 }
 
