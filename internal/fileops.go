@@ -6,6 +6,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sync"
+	"time"
 
 	"github.com/dhirendraj-cmd/multiFiles-copying-project/hash"
 )
@@ -16,6 +18,12 @@ var (
 	ErrFile    = errors.New("file error")
 	ErrVerify  = errors.New("verify error")
 )
+
+
+type copyResult struct{
+	IsHashed bool
+	Err error
+}
 
 func hashCopyFile(srcFile *os.File, srcPath, destPath string) error{
 	_, err := hash.ComputeHash(srcFile.Name())
@@ -32,10 +40,6 @@ func hashCopyFile(srcFile *os.File, srcPath, destPath string) error{
 			0644,
 		)
 		if err != nil {
-			// if os.IsExist(err) {
-			// 	fmt.Printf("file already exists, skipping: %s", filepath.Base(destPath))
-			// 	return nil
-			// }
 			return fmt.Errorf("failed to create destination file: %w", err)
 		}
 		defer destFile.Close()
@@ -99,16 +103,29 @@ func copyAllFiles(srcPath string, destPath string) (bool, error) {
 
 
 func copyEachFile(srcDir string, destDir string, filesToCopy []string) (int, error) {
+	st := time.Now()
+	var wg sync.WaitGroup
 	cnt := 0
+
+	copyChannel := make(chan copyResult, 1)
+
 	for _, file := range filesToCopy{
+		wg.Add(1)
 		srcPath := filepath.Join(srcDir, file)
 		destPath := filepath.Join(destDir, file)
 
-		isHashed, err := copyAllFiles(srcPath, destPath)
-		if err!=nil{
-			return cnt, fmt.Errorf("Error while copying files %w", err)
+		go func(){
+
+			isHashed, err := copyAllFiles(srcPath, destPath)
+			copyChannel <- copyResult{isHashed, err}
+		}()
+
+		res := <- copyChannel
+
+		if res.Err!=nil{
+			return cnt, fmt.Errorf("Error while copying files %w", res.Err)
 		}
-		if isHashed{
+		if res.IsHashed{
 			fmt.Printf("%v have Same hashed value so skipping copying\n", filepath.Base(srcPath))
 		} else{
 			fmt.Println("Copying ", filepath.Base(srcPath))
@@ -121,6 +138,15 @@ func copyEachFile(srcDir string, destDir string, filesToCopy []string) (int, err
 		}
 
 	}
+
+	go func ()  {
+		wg.Wait()
+		close(copyChannel)
+	}()
+
+	
+	fmt.Println("all files copying done in: ", time.Since(st). Round(100*time.Millisecond))
+	
 
 	return cnt, nil
 }
